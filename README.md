@@ -128,3 +128,8 @@ If the API moves, update `frontend/.env.production` and redeploy the frontend.
 
 ## Built by
 [Daksh](https://github.com/dakee16)
+
+## Landing page
+
+`landing/` holds a scroll-driven 3D landing page (React + Vite, Framer Motion, React Three Fiber).
+`cd landing && npm install && npm run dev`. Deploy it as its own Vercel project with root directory `landing`.

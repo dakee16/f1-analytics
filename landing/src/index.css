@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+/*
+VOICE   – a team launch film: quiet, expensive, then sudden speed.
+IDEA    – the page behaves like a pit wall: start lights, a garage reveal, telemetry played back by your scroll.
+PICTURE – one procedurally modelled race car in a dark studio that assembles, explodes into its data, and launches.
+COLOUR  – night garage black, one racing red (the dashboard's own), tyre compound colours as the only other hues.
+TYPE    – Archivo at expanded width for headlines and timings, Inter for reading.
+*/
+
+@theme {
+  --color-ink: #f4f4f5;
+  --color-mute: #a1a1aa;
+  --color-dim: #71717a;
+  --color-night: #050505;
+  --color-pit: #0c0c0e;
+  --color-line: #1f1f23;
+  --color-red: #e10600;
+  --color-soft: #ff3b30;
+  --color-medium: #ffd21f;
+  --color-hard: #f2f2f2;
+  --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+html { background: var(--color-night); color-scheme: dark; }
+html.lenis, html.lenis body { height: auto; }
+.lenis.lenis-smooth { scroll-behavior: auto !important; }
+body {
+  margin: 0;
+  background: var(--color-night);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.55;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+* { min-width: 0; }
+::selection { background: var(--color-red); color: white; }
+
+.display { font-family: var(--font-display); font-stretch: 125%; font-weight: 800; letter-spacing: -0.02em; line-height: 1.02; text-wrap: balance; }
+.tnum { font-variant-numeric: tabular-nums; }
+.band { padding-inline: max(5vw, 18px); }
+.wrap { max-width: 1240px; margin-inline: auto; }
+
+/* 3D part labels (drei <Html>) */
+.part-label { display: flex; gap: 10px; align-items: flex-start; white-space: nowrap; transition: none; }
+.part-dot { width: 10px; height: 10px; margin-top: 5px; border-radius: 99px; background: var(--color-red); box-shadow: 0 0 0 4px rgb(225 6 0 / 0.25), 0 0 18px rgb(225 6 0 / 0.9); }
+.part-title { font-family: var(--font-display); font-stretch: 112%; font-weight: 700; font-size: 15px; color: #fff; }
+.part-sub { font-size: 13px; color: #d4d4d8; background: rgb(10 10 12 / 0.7); backdrop-filter: blur(8px); padding: 2px 8px; border-radius: 6px; margin-top: 2px; border: 1px solid rgb(255 255 255 / 0.08); }
+
+/* shimmer button */
+.shimmer { position: relative; overflow: hidden; isolation: isolate; }
+.shimmer::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.35) 50%, transparent 70%);
+  transform: translateX(-120%); animation: shimmer 2.8s ease-in-out infinite;
+}
+@keyframes shimmer { 60%, 100% { transform: translateX(120%); } }
+
+/* marquee */
+.marquee { display: flex; width: max-content; animation: marquee var(--dur, 40s) linear infinite; }
+.marquee.rev { animation-direction: reverse; }
+@keyframes marquee { to { transform: translateX(-50%); } }
+.fade-x { mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent); }
+
+/* rotating conic border (border beam) */
+.beam { position: relative; }
+.beam::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: conic-gradient(from var(--a), transparent 0 80%, var(--color-red) 90%, #ffb4b0 95%, transparent 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: beam 5s linear infinite;
+}
+@property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes beam { to { --a: 360deg; } }
+
+.grain::before {
+  content: ""; position: fixed; inset: -50%; pointer-events: none; z-index: 60; opacity: 0.05;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+input[type=range] { accent-color: var(--color-red); }
+a, button { -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid var(--color-red); outline-offset: 3px; border-radius: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
