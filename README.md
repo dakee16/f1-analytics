@@ -1,8 +1,8 @@
 # F1 AI Analytics Platform 🏎️
 
-A Formula 1 race analytics dashboard with an XGBoost lap-time model and a pit-stop strategy simulator. React frontend, FastAPI backend, both on Vercel.
+A Formula 1 race analytics dashboard with an XGBoost lap-time model and a pit-stop strategy simulator: a 3D landing page, a React dashboard and a FastAPI backend, deployed together as one Vercel project.
 
-**Live:** [f1-analytics-theta.vercel.app](https://f1-analytics-theta.vercel.app) · **API:** [f1-analytics-api.vercel.app](https://f1-analytics-api.vercel.app)
+**Live:** [f1-analytics-theta.vercel.app](https://f1-analytics-theta.vercel.app) · dashboard at [`/dashboard`](https://f1-analytics-theta.vercel.app/dashboard) · API at [`/api`](https://f1-analytics-theta.vercel.app/api/)
 
 ---
 
@@ -33,7 +33,7 @@ OpenF1 ──snapshot.py──▶ backend/races/<year>.json.gz ──┐   (comm
           train_model.py ──▶ backend/lap_time_model.json ┘   (committed)
 ```
 
-The API reads the race files and the model once at startup and serves everything from memory. It has no database and never calls an outside API, so the only things to keep running are the two Vercel projects.
+The API reads the race files and the model once at startup and serves everything from memory. It has no database and never calls an outside API, so the only thing to keep running is the one Vercel project.
 
 ---
 
@@ -50,15 +50,17 @@ backend/
   requirements.txt
   vercel.json           tells Vercel this is a FastAPI app
 frontend/
-  src/App.js            the whole React app
-  .env.development      API URL for npm start (local backend)
-  .env.production       API URL for builds (deployed backend)
-  vercel.json           tells Vercel this is a Create React App build
+  src/App.js            the whole dashboard (served at /dashboard)
+  .env.development      API URL for npm start (local backend); production uses /api on the same site
+landing/                3D landing page (React + Vite), served at /
+vercel.json             one Vercel project, three services (see Deployment)
 ```
 
 ---
 
 ## API
+
+All paths below are under `/api` on the live site (e.g. `/api/race-data`) and at the root when running the backend locally.
 
 | Endpoint | Description |
 |---|---|
@@ -84,8 +86,13 @@ uvicorn main:app --port 8001
 # frontend (second terminal)
 cd frontend
 npm install
-npm start                           # uses http://127.0.0.1:8001 from .env.development
+npm start                           # http://localhost:3000/dashboard, API from .env.development
+
+# landing page
+cd landing && npm install && npm run dev   # http://localhost:5173
 ```
+
+`vercel dev` at the repo root runs all three together, routed as in production.
 
 ---
 
@@ -96,7 +103,7 @@ cd backend
 python snapshot.py          # downloads any finished race that's missing (wait ~4h after the flag)
 python train_model.py       # optional: retrain the model with the new laps
 python test_main.py
-vercel deploy --prod        # or push, if the Vercel project is connected to GitHub
+cd .. && vercel deploy --prod   # from the repo root; or push, if the project is connected to GitHub
 ```
 
 `snapshot.py` needs no installs. On python.org's macOS Python, run `Install Certificates.command` once, or HTTPS requests will fail.
@@ -109,20 +116,21 @@ vercel deploy --prod        # or push, if the Vercel project is connected to Git
 - **Features:** tyre age, tyre age², tyre age × compound, compound, race progress (lap / race length)
 - **Training data:** clean racing laps only (within 107% of the baseline, lap 1 excluded). Out-laps, in-laps and safety-car laps would otherwise teach the model that fresh tyres are 20 s slower.
 - **Pit stops:** not part of the model. The simulator measures each race's pit-stop loss (in-lap + out-lap minus two typical laps, median over the race) and adds it once per stop.
-- Current training size and error: `GET /model-info`
+- Current training size and error: `GET /api/model-info`
 
 ---
 
 ## Deployment
 
-Two Vercel projects in the same account, each deployed from its folder (`vercel deploy --prod` inside it):
+One Vercel project, `f1-analytics`, deployed from the repo root with `vercel deploy --prod`. The root `vercel.json` defines three [Vercel Services](https://vercel.com/docs/services) (Beta) that build and ship together in one deployment:
 
-| Project | Folder | Preset (from `vercel.json`) |
-|---|---|---|
-| `f1-analytics` | `frontend/` | Create React App |
-| `f1-analytics-api` | `backend/` | FastAPI |
+| Path | Service | Folder | Framework |
+|---|---|---|---|
+| `/api/*` | `api` | `backend/` | FastAPI (`/api` prefix stripped before it reaches the app) |
+| `/dashboard/*` | `dashboard` | `frontend/` | Create React App (`homepage: /dashboard`) |
+| everything else | `landing` | `landing/` | Vite |
 
-If the API moves, update `frontend/.env.production` and redeploy the frontend.
+Everything is on one domain, so there are no cross-site URLs to keep in sync and the API and pages always deploy at the same version.
 
 ---
 
@@ -131,5 +139,4 @@ If the API moves, update `frontend/.env.production` and redeploy the frontend.
 
 ## Landing page
 
-`landing/` holds a scroll-driven 3D landing page (React + Vite, Framer Motion, React Three Fiber).
-`cd landing && npm install && npm run dev`. Deploy it as its own Vercel project with root directory `landing`.
+`landing/` holds a scroll-driven 3D landing page (React + Vite, Framer Motion, React Three Fiber). It's deployed as the `landing` service of the same project; see `landing/README.md`.

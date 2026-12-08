@@ -1,0 +1,5 @@
+backend/venv/
+**/__pycache__/
+frontend/build/
+landing/dist/
+landing/dist-single/

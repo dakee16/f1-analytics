@@ -4,8 +4,8 @@ import {
   Tooltip, Legend, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 
-// Set per environment in frontend/.env.development and frontend/.env.production
-const API = process.env.REACT_APP_API_URL || "http://127.0.0.1:8001";
+// Production: same site, vercel.json routes /api to the backend. `npm start` uses .env.development.
+const API = process.env.REACT_APP_API_URL || "/api";
 
 async function fetchJson(path, options) {
   const res = await fetch(`${API}${path}`, options);

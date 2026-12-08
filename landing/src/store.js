@@ -10,4 +10,4 @@ export const scene = {
   intro: 0, // 0 → 1 after the start-lights preloader
 }
 
-export const DASHBOARD_URL = 'https://f1-analytics-theta.vercel.app/'
+export const DASHBOARD_URL = '/dashboard/'
