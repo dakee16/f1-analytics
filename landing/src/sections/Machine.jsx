@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { motion, useMotionValueEvent, useScroll, useTransform } from 'framer-motion'
 import { MODEL, ALB_STINTS, TOTAL_LAPS, COMPOUND, STRATEGY, SEASONS, RACES, ALB, ALB_FASTEST_LAP, fmt } from '../data'
 import { DASHBOARD_URL, scene } from '../store'
+import * as sfx from '../sfx'
 import { Kicker, NumberTicker, RevealWords, SpotlightCard, ShimmerButton, TyreDot } from '../ui'
 
 /* ---------- 87,079 dots: one per training lap ---------- */
@@ -367,7 +368,12 @@ export function Bento() {
 export function Finale() {
   const ref = useRef(null)
   const { scrollYProgress: p } = useScroll({ target: ref, offset: ['start end', 'end end'] })
-  useMotionValueEvent(p, 'change', (v) => (scene.finale = v))
+  const launched = useRef(false)
+  useMotionValueEvent(p, 'change', (v) => {
+    scene.finale = v
+    if (v > 0.55 && !launched.current) { launched.current = true; sfx.launch(0.36) }
+    if (v < 0.3) launched.current = false
+  })
   const op = useTransform(p, [0.3, 0.45], [0, 1])
   const y = useTransform(p, [0.3, 0.5], [60, 0])
   const scale = useTransform(p, [0.3, 1], [0.9, 1.04])

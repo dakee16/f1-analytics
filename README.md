@@ -8,6 +8,13 @@ A Formula 1 race analytics dashboard with an XGBoost lap-time model and a pit-st
 
 ## Features
 
+### 3D pit wall
+The dashboard is a 3D race weekend: the camera dives from above the real circuit layout down to a team's pit-wall stand, and each monitor opens one of the views below (click a screen, or press 1–7).
+- **Real circuits**: every Grand Prix uses its actual track outline, with pit lane, team garages and a stand per team along the pit wall
+- **Race replay**: true-size cars lap the circuit on each driver's real lap times and take their real pit stops, after a five-light start
+- **Timing tower and chase camera**: live order and gaps from the replay; click a driver to ride behind their car
+- **Sound**: start lights, engines with Doppler as cars pass, camera whooshes (Web Audio, no files; toggle in the top bar)
+
 ### Race analytics
 - **Race overview**: podium and fastest lap of the race
 - **Lap time comparison**: multi-driver lap-time chart over the full race
@@ -50,7 +57,10 @@ backend/
   requirements.txt
   vercel.json           tells Vercel this is a FastAPI app
 frontend/
-  src/App.js            the whole dashboard (served at /dashboard)
+  src/App.js            dashboard shell: data loading, HUD, monitor panels (served at /dashboard)
+  src/features.js       the seven analytics panels
+  src/pitwall/          3D scene: circuit + pit lane builder (world.js), scene (Scene.js), car model, monitor screens
+  src/sfx.js            procedural sound effects
   .env.development      API URL for npm start (local backend); production uses /api on the same site
 landing/                3D landing page (React + Vite), served at /
 vercel.json             one Vercel project, three services (see Deployment)
@@ -140,3 +150,9 @@ Everything is on one domain, so there are no cross-site URLs to keep in sync and
 ## Landing page
 
 `landing/` holds a scroll-driven 3D landing page (React + Vite, Framer Motion, React Three Fiber). It's deployed as the `landing` service of the same project; see `landing/README.md`.
+
+---
+
+## Credits
+
+Circuit outlines in `frontend/src/pitwall/circuits.json` are converted from [bacinger/f1-circuits](https://github.com/bacinger/f1-circuits) (MIT, © Tomislav Bacinger); see `frontend/src/pitwall/CIRCUITS_LICENSE.md`. This is an unofficial fan project and is not associated with Formula 1 companies.

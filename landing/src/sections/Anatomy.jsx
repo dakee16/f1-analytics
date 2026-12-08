@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import { motion, useMotionValueEvent, useScroll, useTransform } from 'framer-motion'
 import { scene } from '../store'
+import * as sfx from '../sfx'
 import { PODIUM, FASTEST } from '../data'
 import { Kicker, RevealWords, TiltCard } from '../ui'
 
@@ -8,7 +9,17 @@ import { Kicker, RevealWords, TiltCard } from '../ui'
 export function Anatomy() {
   const ref = useRef(null)
   const { scrollYProgress: p } = useScroll({ target: ref, offset: ['start start', 'end end'] })
-  useMotionValueEvent(p, 'change', (v) => (scene.anatomy = v))
+  const phase = useRef(0) // 0 assembled, 1 exploded
+  useMotionValueEvent(p, 'change', (v) => {
+    scene.anatomy = v
+    // parts fly apart / lock back together
+    const next = v > 0.18 && v < 0.8 ? 1 : 0
+    if (next !== phase.current) {
+      phase.current = next
+      if (next) sfx.whoosh(1.1, 220, 2600, 0.14)
+      else { sfx.whoosh(0.7, 2200, 300, 0.1); setTimeout(() => sfx.click(0.14, 420), 550) }
+    }
+  })
 
   const aOp = useTransform(p, [0, 0.05, 0.16, 0.22], [0, 1, 1, 0])
   const aY = useTransform(p, [0, 0.05, 0.22], [40, 0, -40])

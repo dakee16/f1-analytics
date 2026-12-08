@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, useScroll, useSpring } from 'framer-motion'
 import { DASHBOARD_URL } from '../store'
+import * as sfx from '../sfx'
 
 /* ---------- Start-lights preloader ---------- */
 export function Preloader({ onDone }) {
@@ -15,8 +16,8 @@ export function Preloader({ onDone }) {
       return
     }
     const timers = []
-    for (let i = 1; i <= 5; i++) timers.push(setTimeout(() => setLit(i), 250 + i * 380))
-    timers.push(setTimeout(() => setOut(true), 250 + 5 * 380 + 650))
+    for (let i = 1; i <= 5; i++) timers.push(setTimeout(() => { setLit(i); sfx.beep(760) }, 250 + i * 380))
+    timers.push(setTimeout(() => { setOut(true); sfx.launch(0.28) }, 250 + 5 * 380 + 650))
     timers.push(setTimeout(() => { setGone(true); onDone() }, 250 + 5 * 380 + 1050))
     return () => timers.forEach(clearTimeout)
   }, []) // eslint-disable-line
@@ -61,6 +62,27 @@ export function Preloader({ onDone }) {
   )
 }
 
+/* ---------- Sound toggle (sound starts after the first click or key press) ---------- */
+function SoundToggle() {
+  const [on, setOn] = useState(sfx.isEnabled())
+  useEffect(() => sfx.onChange(setOn), [])
+  return (
+    <button
+      onClick={() => { sfx.setEnabled(!on); if (!on) setTimeout(() => sfx.click(0.1), 60) }}
+      aria-label={on ? 'Mute sound' : 'Turn sound on'}
+      aria-pressed={on}
+      title={on ? 'Sound on' : 'Sound off'}
+      className="grid size-10 place-items-center rounded-full border border-white/15 bg-white/5 text-mute backdrop-blur hover:bg-white/10 hover:text-ink"
+    >
+      {on ? (
+        <svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" /><path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" /></svg>
+      ) : (
+        <svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor" /><path d="M11 6l4 4M15 6l-4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+      )}
+    </button>
+  )
+}
+
 /* ---------- Nav + scroll progress ---------- */
 export function Nav({ lenis }) {
   const { scrollYProgress, scrollY } = useScroll()
@@ -97,9 +119,12 @@ export function Nav({ lenis }) {
               </a>
             ))}
           </div>
+          <div className="flex items-center gap-2">
+          <SoundToggle />
           <a href={DASHBOARD_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center rounded-full border border-white/15 bg-white/5 px-4 text-[14px] font-medium backdrop-blur hover:bg-white/10">
             Open dashboard
           </a>
+          </div>
         </nav>
       </div>
       <motion.div style={{ scaleX, transformOrigin: '0 50%' }} className="h-[2px] bg-red" />
