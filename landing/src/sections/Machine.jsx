@@ -371,7 +371,7 @@ export function Finale() {
   const launched = useRef(false)
   useMotionValueEvent(p, 'change', (v) => {
     scene.finale = v
-    if (v > 0.55 && !launched.current) { launched.current = true; sfx.launch(0.36) }
+    if (v > 0.55 && !launched.current) { launched.current = true; const g = sfx.grid(0.36); if (g) g.go(); else sfx.launch(0.36) }
     if (v < 0.3) launched.current = false
   })
   const op = useTransform(p, [0.3, 0.45], [0, 1])

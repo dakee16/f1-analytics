@@ -1,7 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { fetchJson } from "./api";
-import { DRIVER_COLORS, StartLights, Select, ease } from "./ui";
+import { StartLights, Select, ease } from "./ui";
+import { teamColors, teamOf, TYRES } from "./teams";
 import { SCREENS, LANDING_URL } from "./features";
 import { makeCircuit, circuitIdFor } from "./pitwall/world";
 import * as sfx from "./sfx";
@@ -46,7 +47,8 @@ export default function App() {
   const [open, setOpen] = useState(null); // index of the screen whose panel is open
   const [hovered, setHovered] = useState(null);
   const [replayLap, setReplayLap] = useState(0);
-  const [speed, setSpeed] = useState(40);
+  const [speed, setSpeed] = useState(20);
+  const [gapMode, setGapMode] = useState("leader"); // tower: gap to the leader or interval to the car ahead
   const [paused, setPaused] = useState(false);
   const live = useRef({ cars: [], t: 0 }); // written by the 3D scene every frame
   const [order, setOrder] = useState([]);
@@ -58,16 +60,36 @@ export default function App() {
   const hold = useRef(true);
   const [lights, setLights] = useState(-1);
   const lightTimers = useRef([]);
-  const onRaceStart = useCallback(() => {
+  const startSfx = useRef({ wait: () => { }, grid: null });
+  const [awaitTap, setAwaitTap] = useState(false); // sound is on but the browser hasn't allowed audio yet
+  const stopStart = () => {
     lightTimers.current.forEach(clearTimeout);
+    lightTimers.current = [];
+    startSfx.current.wait();
+    startSfx.current.grid?.cancel();
+    startSfx.current = { wait: () => { }, grid: null };
+  };
+  const onRaceStart = useCallback(() => {
+    stopStart();
     hold.current = true;
     setLights(0);
     const T = (ms, f) => lightTimers.current.push(setTimeout(f, ms));
-    lightTimers.current = [];
-    for (let i = 1; i <= 5; i++) T(400 + i * 650, () => { setLights(i); sfx.beep(i === 5 ? 880 : 760); });
-    T(400 + 5 * 650 + 700 + Math.random() * 600, () => { setLights(-1); hold.current = false; sfx.launch(); });
-  }, []);
-  useEffect(() => () => lightTimers.current.forEach(clearTimeout), []);
+    // a real start: the lights come on one a second, then go out after a random pause
+    const run = () => {
+      setAwaitTap(false);
+      const revs = () => { if (!startSfx.current.grid) startSfx.current.grid = sfx.grid(); };
+      T(300, revs);
+      for (let i = 1; i <= 5; i++) T(300 + i * 1000, () => { setLights(i); sfx.beep(i === 5 ? 880 : 760); if (i < 5) revs(); });
+      T(5300 + 400 + Math.random() * 1800, () => {
+        setLights(-1); hold.current = false;
+        if (startSfx.current.grid) startSfx.current.grid.go(); else sfx.launch();
+        startSfx.current.grid = null;
+      });
+    };
+    if (sfx.needsGesture()) { setAwaitTap(true); startSfx.current.wait = sfx.afterUnlock(run); }
+    else run();
+  }, []); // eslint-disable-line
+  useEffect(() => () => stopStart(), []); // eslint-disable-line
 
   useEffect(() => {
     if (!racesLoading) return;
@@ -126,7 +148,21 @@ export default function App() {
   const toggleDriver = (driver) =>
     setSelectedDrivers((prev) => (prev.includes(driver) ? prev.filter((d) => d !== driver) : [...prev, driver]));
   const resetDrivers = () => setSelectedDrivers([...new Set(laps.map((l) => l.Driver))].slice(0, 3));
-  const colorOf = useCallback((d) => DRIVER_COLORS[allDrivers.indexOf(d) % DRIVER_COLORS.length], [allDrivers]);
+  // real team colours; in charts the second driver of a team gets a lighter shade so teammates stay apart
+  const carColors = useMemo(() => {
+    const rnd = (availableRaces[selectedYear] || []).indexOf(selectedGp) + 1;
+    return teamColors(allDrivers, selectedYear, rnd);
+  }, [allDrivers, selectedYear, selectedGp, availableRaces]);
+  const chartColors = useMemo(() => {
+    const rnd = (availableRaces[selectedYear] || []).indexOf(selectedGp) + 1, seen = new Set(), out = {};
+    allDrivers.forEach((d) => {
+      const t = teamOf(d, selectedYear, rnd) || d;
+      out[d] = seen.has(t) ? lighten(carColors[d], 0.45) : carColors[d];
+      seen.add(t);
+    });
+    return out;
+  }, [allDrivers, carColors, selectedYear, selectedGp, availableRaces]);
+  const colorOf = useCallback((d) => chartColors[d] || "#888", [chartColors]);
 
   const chartData = useMemo(() => {
     const m = {};
@@ -160,10 +196,11 @@ export default function App() {
       const st = driverStatus[d];
       // a new stint starting on lap N means the car pitted at the end of lap N − 1
       const pits = new Set(stints.filter((x) => x.Driver === d).sort((a, b) => a.StartLap - b.StartLap).slice(1).map((x) => x.StartLap - 1));
-      return { code: d, color: colorOf(d), times, cum, pits, dnf: !!(st && !st.finished), grid: (lap1[d] ?? i + 1) - 1, lane: ((i % 5) - 2) * 0.9 };
+      const tyres = own.map((l) => (TYRES[l.Compound] ? l.Compound : "UNKNOWN"));
+      return { code: d, color: carColors[d] || "#888", tyres, times, cum, pits, dnf: !!(st && !st.finished), grid: (lap1[d] ?? i + 1) - 1, lane: ((i % 5) - 2) * 0.9 };
     }).filter((d) => d.times.length);
     return { drivers, totalLaps, end: Math.max(...drivers.map((d) => d.cum[d.cum.length - 1] || 0)) };
-  }, [laps, positions, stints, allDrivers, driverStatus, colorOf, totalLaps]);
+  }, [laps, positions, stints, allDrivers, driverStatus, carColors, totalLaps]);
 
   const circuit = useMemo(() => makeCircuit(circuitIdFor(selectedGp, selectedYear)), [selectedGp, selectedYear]);
 
@@ -222,6 +259,7 @@ export default function App() {
       if (!cars.length) return;
       setOrder([...cars].sort((a, b) => (a.out - b.out) || (b.prog - a.prog)).map((c) => ({
         code: c.code, color: c.color, out: c.out, pit: c.inPit, lapsDown: c.lapsDown, gap: c.gap, leader: c.leader, finished: c.finished,
+        int: c.int, lapsInt: c.lapsInt, tyre: c.tyre,
       })));
     }, 400);
     return () => clearInterval(id);
@@ -349,14 +387,22 @@ export default function App() {
       {/* timing tower */}
       {gl && order.length > 0 && open == null && (
         <div className="tower" aria-label="Live order from the race replay">
-          <div className="tower-h"><span>Lap {Math.min(leaderLap, totalLaps)}/{totalLaps}</span><span>Click to follow</span></div>
+          <div className="tower-h">
+            <span>Lap {Math.min(leaderLap, totalLaps)}/{totalLaps}</span>
+            <div className="gapseg" role="group" aria-label="Time gaps">
+              {[["leader", "Leader"], ["interval", "Interval"]].map(([k, l]) => (
+                <button key={k} className={gapMode === k ? "on" : ""} aria-pressed={gapMode === k} onClick={() => { sfx.click(0.06, 1500); setGapMode(k); }}>{l}</button>
+              ))}
+            </div>
+          </div>
           {order.map((c, i) => (
             <button key={c.code} className={`tower-row ${follow === c.code ? "on" : ""} ${c.out ? "out" : ""}`} disabled={c.out}
               onClick={() => { setOpen(null); setFocus(null); setFollow(c.code); setMode("follow"); }}>
               <span className="pos">{c.out ? "—" : i + 1}</span>
               <i style={{ background: c.color }} />
               <b>{c.code}</b>
-              <span className="gap">{c.out ? "DNF" : c.pit ? <em>PIT</em> : c.leader ? (c.finished ? "Finished" : "Leader") : c.lapsDown >= 1 && !c.finished ? `+${c.lapsDown} lap${c.lapsDown > 1 ? "s" : ""}` : `+${Math.max(0, c.gap).toFixed(1)}`}</span>
+              {!c.out && c.tyre ? <span className="tyre" style={{ "--t": TYRES[c.tyre].c }} title={`${c.tyre.toLowerCase()} tyres`}>{TYRES[c.tyre].l}</span> : <span />}
+              <span className="gap">{c.out ? "DNF" : c.pit ? <em>PIT</em> : c.leader ? (c.finished ? "Finished" : "Leader") : gapText(c, gapMode)}</span>
             </button>
           ))}
         </div>
@@ -387,19 +433,27 @@ export default function App() {
             </div>
           )}
           <div>
-            <div className="label">{lights >= 0 ? "Race start" : "Race replay · real lap times"}</div>
+            <div className="label">{awaitTap ? "Click anywhere to start" : lights >= 0 ? "Race start" : "Race replay · real lap times"}</div>
             <div className="tnum replay-lap">Lap {Math.min(leaderLap, totalLaps)}<span>/{totalLaps}</span></div>
           </div>
           <div className="speeds">
-            {[20, 40, 120].map((s) => (
-              <button key={s} className={speed === s ? "on" : ""} onClick={() => { sfx.click(0.07, 1500); setSpeed(s); }}>×{s}</button>
+            {[1, 5, 20, 120].map((s) => (
+              <button key={s} className={speed === s ? "on" : ""} aria-pressed={speed === s} onClick={() => { sfx.click(0.07, 1500); setSpeed(s); }}>{s}x</button>
             ))}
           </div>
         </div>
       )}
 
       <AnimatePresence>
-        {gl && mode === "pov" && open == null && (
+        {gl && awaitTap && open == null && (
+          <motion.div className="start-hint" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <span className="dot" /> Click anywhere to start the race · sound on
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {gl && mode === "pov" && open == null && !awaitTap && (
           <motion.div className="hud-hint" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
             {hovered != null ? <><b>{SCREENS[hovered].title}</b> · click to open</> : <>Click a screen · or press 1–{SCREENS.length}</>}
           </motion.div>
@@ -447,4 +501,16 @@ export default function App() {
 
     </div>
   );
+}
+
+function gapText(c, mode) {
+  const laps = mode === "leader" ? c.lapsDown : c.lapsInt;
+  if (laps >= 1 && !c.finished) return `+${laps} lap${laps > 1 ? "s" : ""}`;
+  return `+${Math.max(0, mode === "leader" ? c.gap : c.int).toFixed(1)}`;
+}
+
+function lighten(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (sh) => Math.round(((n >> sh) & 255) + (255 - ((n >> sh) & 255)) * k);
+  return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, "0")}`;
 }

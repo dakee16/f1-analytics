@@ -200,6 +200,27 @@ export function makeCircuit(id) {
     lights.push(frames[i].p.clone().addScaledVector(frames[i].left, turn[i] >= 0 ? -30 : 30));
   }
 
+  // ── speed profile: corner speed from radius, then acceleration / braking limits; a lap's time maps to distance ──
+  const K = Math.max(2, Math.round(12 / step));
+  const radius = frames.map(({ t }, i) => {
+    const a = Math.acos(THREE.MathUtils.clamp(frames[(i - K + N) % N].t.dot(frames[(i + K) % N].t), -1, 1));
+    return (2 * K * step) / Math.max(a, 1e-4);
+  });
+  let v = radius.map((r) => THREE.MathUtils.clamp(Math.sqrt(36 * r), 16, 91)); // ~3.7 g, 58–330 km/h
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 1; i <= N; i++) { const a = Math.max(2, 13 * (1 - v[(i - 1) % N] / 95)); v[i % N] = Math.min(v[i % N], Math.sqrt(v[(i - 1) % N] ** 2 + 2 * a * step)); }
+    for (let i = N - 1; i >= -N; i--) { const j = ((i % N) + N) % N, k = (j + 1) % N; v[j] = Math.min(v[j], Math.sqrt(v[k] ** 2 + 2 * 40 * step)); }
+  }
+  const tc = new Float32Array(N + 1);
+  for (let i = 0; i < N; i++) tc[i + 1] = tc[i] + step / v[i];
+  for (let i = 0; i <= N; i++) tc[i] /= tc[N];
+  /** Fraction of a lap's time → fraction of its distance. */
+  const distFrac = (f) => {
+    let lo = 0, hi = N;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (tc[m] <= f) lo = m; else hi = m; }
+    return (lo + (f - tc[lo]) / Math.max(tc[hi] - tc[lo], 1e-9)) / N;
+  };
+
   const box = new THREE.Box3().setFromPoints(frames.map((f) => f.p));
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
@@ -218,7 +239,7 @@ export function makeCircuit(id) {
   });
 
   return {
-    id, name: src?.name ?? "Illustrative circuit", real: !!src, curve, length, frames, geometry, lights,
+    id, name: src?.name ?? "Illustrative circuit", real: !!src, curve, length, frames, geometry, lights, distFrac,
     side, pitLateral, pitEntry: E, pitExit: X, garages, stands, heroMatrix: heroM, standMatrix: standM, standFree,
     center, size, desk, monitors,
     eye: W(0, 3.42, 17.75), povTarget: W(0, 2.2, 8),

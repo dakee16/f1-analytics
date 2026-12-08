@@ -397,7 +397,8 @@ function Cars({ circuit, replay, speed, paused, onTick, live, hold, onRaceStart 
       const prog = lap >= d.cum.length ? d.cum.length : lap + (t - (lap ? d.cum[lap - 1] : 0)) / d.times[lap];
       const out = d.dnf && lap >= d.cum.length;
       const start = Math.min(1, t / 40);
-      const u = prog - d.grid * ((9 * Math.min(s, 4)) / circuit.length) * (1 - start);
+      const whole = Math.floor(prog), dist = whole + circuit.distFrac(prog - whole); // slower through corners
+      const u = dist - d.grid * ((9 * Math.min(s, 4)) / circuit.length) * (1 - start);
       const lateral = ((d.grid % 2 ? 2.4 : -2.4) * (1 - start) + d.lane) * Math.min(s, 2.5);
       const lapNo = Math.floor(prog) + 1; // 1-based lap the car is on
       const pit = d.pits.has(lapNo) ? -1 : d.pits.has(lapNo - 1) ? 1 : 0; // in-lap ends in the pits, out-lap starts there
@@ -410,20 +411,28 @@ function Cars({ circuit, replay, speed, paused, onTick, live, hold, onRaceStart 
       if (prog > leadP && !out) { leadP = prog; leadLap = Math.min(d.cum.length, Math.floor(prog) + 1); }
       const rec = live.current.cars[i] || (live.current.cars[i] = { pos: new THREE.Vector3() });
       rec.code = d.code; rec.color = d.color; rec.prog = prog; rec.out = out; rec.dnf = d.dnf;
+      rec.tyre = d.tyres[Math.min(lap, d.tyres.length - 1)];
       rec.finished = !d.dnf && lap >= d.cum.length; const uu = ((u % 1) + 1) % 1, sS = uu > 0.5 ? (uu - 1) * circuit.length : uu * circuit.length;
       rec.inPit = start >= 1 && ((pit < 0 && sS < 0 && sS > -circuit.pitEntry) || (pit > 0 && sS >= 0 && sS < circuit.pitExit));
       rec.pos.copy(o.position); rec.heading = o.rotation.y;
     });
     live.current.cars.length = replay.drivers.length;
-    // gaps to the leader, measured the way timing screens do: when did the leader pass this point?
-    const L = replay.drivers.reduce((b, d, i) => (!live.current.cars[i].out && live.current.cars[i].prog > live.current.cars[b].prog ? i : b), 0);
-    const ld = replay.drivers[L], lp = live.current.cars[L].prog;
-    live.current.cars.forEach((c, i) => {
-      const k = Math.min(Math.floor(c.prog), ld.cum.length - 1), f = c.prog - Math.floor(c.prog);
-      const tl = (k ? ld.cum[k - 1] : 0) + f * ld.times[k];
-      c.lapsDown = Math.floor(lp - c.prog + 1e-6);
-      c.gap = i === L ? 0 : c.finished ? (replay.drivers[i].cum.at(-1) - ld.cum.at(-1)) : t - tl;
-      c.leader = i === L;
+    // gaps measured the way timing screens do: when did the car in front pass this point?
+    const cars = live.current.cars;
+    const passT = (d, prog) => { const k = Math.min(Math.floor(prog), d.cum.length - 1), f = prog - Math.floor(prog); return (k ? d.cum[k - 1] : 0) + f * d.times[k]; };
+    const gapTo = (i, j) => (cars[i].finished && cars[j].finished ? replay.drivers[i].cum.at(-1) - replay.drivers[j].cum.at(-1) : t - passT(replay.drivers[j], cars[i].prog));
+    const ranked = cars.map((_, i) => i).filter((i) => !cars[i].out).sort((a, b) => cars[b].prog - cars[a].prog);
+    const L = ranked[0] ?? 0;
+    cars.forEach((c) => { c.leader = false; c.gap = 0; c.int = 0; c.lapsDown = 0; c.lapsInt = 0; });
+    ranked.forEach((i, r) => {
+      const c = cars[i];
+      c.leader = r === 0;
+      if (!r) return;
+      const A = ranked[r - 1];
+      c.lapsDown = Math.floor(cars[L].prog - c.prog + 1e-6);
+      c.lapsInt = Math.floor(cars[A].prog - c.prog + 1e-6);
+      c.gap = gapTo(i, L);
+      c.int = gapTo(i, A);
     });
     live.current.t = t;
     body.current.instanceMatrix.needsUpdate = true;
@@ -446,44 +455,67 @@ function Cars({ circuit, replay, speed, paused, onTick, live, hold, onRaceStart 
 
 
 
-/* Engine sound: the three nearest cars get a voice each (pitch from real speed, Doppler, stereo position);
-   from high up the field becomes a faint distant drone. */
+/* Engine sound: the three nearest cars get a voice each. Revs come from the car's real speed through an
+   8-speed gearbox (upshift near 12,000 rpm), throttle from whether it is accelerating or braking, then Doppler,
+   distance and stereo position. From high up the whole field blends into a faint distant drone. */
+const GEAR_TOP = [92, 128, 160, 192, 226, 260, 296, 340]; // km/h at 12,000 rpm in each gear
 function EngineAudio({ live, speed, paused, hold }) {
   const voices = useRef(null);
   const prev = useRef(new Map());
+  const box = useRef(new Map()); // per car: gear, smoothed speed, revs
   const v = useMemo(() => new THREE.Vector3(), []);
   const rel = useMemo(() => new THREE.Vector3(), []);
+  const iq = useMemo(() => new THREE.Quaternion(), []);
   useEffect(() => () => voices.current?.forEach((x) => x.stop()), []);
   useFrame(({ camera }, dt) => {
-    if (!sfx.ready()) return;
-    if (!voices.current) voices.current = [0, 1, 2, 3].map(() => sfx.engineVoice()).filter(Boolean);
+    if (!voices.current) {
+      if (!sfx.engineReady()) return;
+      voices.current = [0, 1, 2, 3].map(() => sfx.engineVoice()).filter(Boolean);
+    }
     const V = voices.current;
     if (!V.length) return;
+    if (!sfx.ready()) { V.forEach((x) => x.set(8000, 0)); return; }
     const running = !paused && !hold.current;
-    const cars = live.current.cars.filter((c) => c && c.pos && !c.out && !c.finished);
-    const step = Math.max(dt, 1e-3);
-    const info = cars.map((c) => {
+    const step = Math.max(dt, 1e-3), sp = Math.max(speed, 1);
+    iq.copy(camera.quaternion).invert();
+    const info = [];
+    for (const c of live.current.cars) {
+      if (!c || !c.pos || c.out || c.finished) continue;
       const p0 = prev.current.get(c.code);
       v.set(0, 0, 0);
       if (p0) v.copy(c.pos).sub(p0).divideScalar(step);
       prev.current.set(c.code, (p0 || new THREE.Vector3()).copy(c.pos));
       rel.copy(c.pos).sub(camera.position);
       const d = rel.length();
-      const real = v.length() / Math.max(speed, 1); // metres per second in real time
-      const vr = d > 0.1 ? v.dot(rel) / d / Math.max(speed, 1) : 0; // + moving away
-      rel.applyQuaternion(camera.quaternion.clone().invert());
-      return { d, real, vr, pan: rel.x / (Math.abs(rel.x) + Math.abs(rel.z) + 1) };
-    }).sort((a, b) => a.d - b.d);
+      const kmh = Math.min((v.length() / sp) * 3.6, 360); // real-time speed
+      const vr = d > 0.1 ? v.dot(rel) / d / sp : 0; // + moving away (m/s)
+      // gearbox
+      let g = box.current.get(c.code);
+      if (!g) { g = { gear: 6, kmh, rpm: 11000, load: 1 }; box.current.set(c.code, g); }
+      const k = 1 - Math.exp(-step * 10);
+      const acc = (kmh - g.kmh) / 3.6 / step;
+      g.kmh += (kmh - g.kmh) * k;
+      if (c.inPit) { g.gear = 1; g.rpm = 6200 + Math.random() * 500; g.load = 0.35; } // pit limiter
+      else {
+        let rpm = (12000 * g.kmh) / GEAR_TOP[g.gear];
+        if (rpm > 11900 && g.gear < 7) { g.gear++; rpm = (12000 * g.kmh) / GEAR_TOP[g.gear]; }
+        else if (rpm < 9000 && g.gear > 0) { g.gear--; rpm = (12000 * g.kmh) / GEAR_TOP[g.gear]; }
+        g.rpm = Math.max(5200, Math.min(12400, rpm));
+        g.load += ((acc < -6 ? 0.1 : 1) - g.load) * (1 - Math.exp(-step * 14));
+      }
+      rel.applyQuaternion(iq);
+      info.push({ d, vr, g, pan: rel.x / (Math.abs(rel.x) + Math.abs(rel.z) + 1) });
+    }
+    info.sort((a, b) => a.d - b.d);
     for (let k = 0; k < 3; k++) {
       const c = info[k];
-      if (!c || !running || !V[k]) { V[k]?.set(200, 0); continue; }
-      const doppler = THREE.MathUtils.clamp(343 / (343 + c.vr), 0.75, 1.35);
-      const freq = (150 + Math.min(c.real, 95) * 2.9) * doppler;
-      const level = 0.42 / (1 + (c.d / 18) ** 2);
-      V[k].set(freq, level, c.pan * 1.4, 900 + 2600 / (1 + c.d / 40));
+      if (!c || !running || !V[k]) { V[k]?.set(8000, 0); continue; }
+      const doppler = THREE.MathUtils.clamp(343 / (343 + c.vr), 0.72, 1.4);
+      const level = (0.55 / (1 + (c.d / 22) ** 2)) * (0.55 + 0.45 * c.g.load);
+      V[k].set(c.g.rpm * doppler, level, c.pan * 1.3, 1200 + 9000 / (1 + c.d / 35), c.g.load);
     }
     const high = THREE.MathUtils.smoothstep(camera.position.y, 120, 700);
-    V[3]?.set(120 + Math.sin(performance.now() / 900) * 6, running && cars.length ? 0.05 * high : 0, 0, 420);
+    V[3]?.set(10800 + Math.sin(performance.now() / 700) * 500, running && info.length ? 0.07 * high : 0, 0, 700, 0.8);
   });
   return null;
 }

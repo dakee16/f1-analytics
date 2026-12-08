@@ -8,6 +8,7 @@ export function Preloader({ onDone }) {
   const [lit, setLit] = useState(0)
   const [out, setOut] = useState(false)
   const [gone, setGone] = useState(false)
+  const [waiting, setWaiting] = useState(false) // sound is on but the browser needs a click before it can play
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduce) {
@@ -16,10 +17,20 @@ export function Preloader({ onDone }) {
       return
     }
     const timers = []
-    for (let i = 1; i <= 5; i++) timers.push(setTimeout(() => { setLit(i); sfx.beep(760) }, 250 + i * 380))
-    timers.push(setTimeout(() => { setOut(true); sfx.launch(0.28) }, 250 + 5 * 380 + 650))
-    timers.push(setTimeout(() => { setGone(true); onDone() }, 250 + 5 * 380 + 1050))
-    return () => timers.forEach(clearTimeout)
+    let grid = null
+    const revs = () => { if (!grid) grid = sfx.grid(0.3) }
+    const run = () => {
+      setWaiting(false)
+      timers.push(setTimeout(revs, 120))
+      for (let i = 1; i <= 5; i++) timers.push(setTimeout(() => { setLit(i); sfx.beep(i === 5 ? 880 : 760); if (i < 5) revs() }, 200 + i * 700))
+      const go = 200 + 5 * 700 + 450 + Math.random() * 700
+      timers.push(setTimeout(() => { setOut(true); if (grid) grid.go(); else sfx.launch(0.28) }, go))
+      timers.push(setTimeout(() => { setGone(true); onDone() }, go + 450))
+    }
+    let cancel = () => { }
+    if (sfx.needsGesture()) { setWaiting(true); cancel = sfx.afterUnlock(run) }
+    else run()
+    return () => { cancel(); timers.forEach(clearTimeout); grid?.cancel() }
   }, []) // eslint-disable-line
 
   return (
@@ -27,7 +38,7 @@ export function Preloader({ onDone }) {
       {!gone && (
         <motion.div
           key="pre"
-          className="fixed inset-0 z-[100] grid place-items-center bg-night"
+          className={`fixed inset-0 z-[100] grid place-items-center bg-night ${waiting ? 'cursor-pointer' : ''}`}
           exit={{ clipPath: 'inset(0 0 100% 0)' }}
           initial={{ clipPath: 'inset(0 0 0% 0)' }}
           transition={{ duration: 0.9, ease: [0.76, 0, 0.24, 1] }}
@@ -53,8 +64,16 @@ export function Preloader({ onDone }) {
               ))}
             </div>
             <div className="h-6 font-display text-[15px] font-semibold text-mute [font-stretch:115%]">
-              {out ? <span className="text-ink">Lights out.</span> : 'Loading the garage'}
+              {out ? <span className="text-ink">Lights out.</span> : waiting ? <span className="text-ink">Click anywhere to start the engines</span> : 'Loading the garage'}
             </div>
+            {waiting && (
+              <button
+                className="-mt-4 text-[13px] text-mute underline decoration-white/20 underline-offset-4 hover:text-ink"
+                onPointerDown={(e) => { e.stopPropagation(); sfx.setEnabled(false) }}
+              >
+                Enter without sound
+              </button>
+            )}
           </div>
         </motion.div>
       )}
