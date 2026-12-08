@@ -1,10 +1,18 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState } from "react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 
-const API = "https://f1-ai-platform-production.up.railway.app";
+// Set per environment in frontend/.env.development and frontend/.env.production
+const API = process.env.REACT_APP_API_URL || "http://127.0.0.1:8001";
+
+async function fetchJson(path, options) {
+  const res = await fetch(`${API}${path}`, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (HTTP ${res.status})`);
+  return data;
+}
 
 const COMPOUND_COLORS = {
   SOFT: "#e10600", MEDIUM: "#ffd700", HARD: "#eeeeee",
@@ -17,6 +25,7 @@ const DRIVER_COLORS = [
   "#2293d1", "#37bedd", "#b6babd", "#c92d4b",
   "#006f62", "#0090ff", "#1e6176", "#f596c8",
   "#358c75", "#fd4bc7", "#d3ab17", "#aaaaaa",
+  "#9b5de5", "#a6e22e", // 2026+ grids have 22 cars
 ];
 
 function formatLapTime(seconds) {
@@ -185,16 +194,24 @@ function LapTimePredictor({ laps, modelInfo }) {
     return lapNums.length ? Math.max(...lapNums) : 78;
   }, [laps]);
 
+  // New race: old prediction no longer applies, and the lap slider must fit the new race length
+  useEffect(() => {
+    setPrediction(null);
+    setLapNumber((n) => Math.min(n, totalLaps));
+  }, [laps, totalLaps]);
+
   async function predict() {
     setLoading(true);
     try {
       const params = new URLSearchParams({ compound, tyre_life: tyreLife, lap_number: lapNumber, total_laps: totalLaps, baseline_seconds: baseline });
-      const res = await fetch(`${API}/predict-laptime?${params}`);
-      const data = await res.json();
-      setPrediction(data);
-    } catch (e) { console.error(e); }
+      setPrediction(await fetchJson(`/predict-laptime?${params}`));
+    } catch (e) {
+      setPrediction({ error: e.message });
+    }
     setLoading(false);
   }
+
+  const delta = prediction?.predictedDelta ?? 0;
 
   const SLIDER_STYLE = { width: "100%", accentColor: "#e10600", cursor: "pointer" };
   const INPUT_LABEL = { color: "#888", fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8, display: "block" };
@@ -235,12 +252,16 @@ function LapTimePredictor({ laps, modelInfo }) {
         </button>
       </div>
       <div style={{ background: "#141414", border: "1px solid #222", borderRadius: 10, padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
-        {prediction ? (
+        {prediction?.error ? (
+          <div style={{ color: "#ff6666", fontSize: 13, padding: 16 }}>Error: {prediction.error}</div>
+        ) : prediction ? (
           <>
             <div style={{ textAlign: "center", padding: "20px 0" }}>
               <div style={{ color: "#666", fontSize: 11, textTransform: "uppercase", letterSpacing: 2, marginBottom: 8 }}>Predicted Lap Time</div>
               <div style={{ color: "#e10600", fontSize: 48, fontWeight: 700, fontFamily: "monospace", letterSpacing: -1 }}>{formatLapTime(prediction.predictedSeconds)}</div>
-              <div style={{ color: "#555", fontSize: 13, marginTop: 8 }}>+{prediction.predictedDelta?.toFixed(3)}s above race baseline</div>
+              <div style={{ color: "#555", fontSize: 13, marginTop: 8 }}>
+                {delta >= 0 ? "+" : "−"}{Math.abs(delta).toFixed(3)}s {delta >= 0 ? "above" : "below"} race baseline
+              </div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
               {[{ label: "Compound", value: prediction.compound }, { label: "Tyre Age", value: `${prediction.tyreLife} laps` }, { label: "Race Lap", value: `Lap ${prediction.lapNumber}` }].map(({ label, value }) => (
@@ -251,7 +272,7 @@ function LapTimePredictor({ laps, modelInfo }) {
               ))}
             </div>
             <div style={{ background: "#00d2be11", border: "1px solid #00d2be33", borderRadius: 6, padding: "10px 14px", fontSize: 12, color: "#00d2be" }}>
-              Model accuracy: ±{prediction.modelMAE?.toFixed(2)}s — prediction is within this margin ~68% of the time
+              Average model error: ±{prediction.modelMAE?.toFixed(2)}s per clean racing lap (measured on laps the model never saw). Out-laps, in-laps and safety-car laps aren't predicted.
             </div>
             <div style={{ background: "#0f0f0f", borderRadius: 6, padding: "12px 14px" }}>
               <div style={{ color: "#666", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>Tyre Degradation Insight</div>
@@ -266,7 +287,7 @@ function LapTimePredictor({ laps, modelInfo }) {
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", color: "#333", textAlign: "center" }}>
             <div style={{ fontSize: 48, marginBottom: 12 }}>🔮</div>
             <div style={{ fontSize: 14, marginBottom: 6 }}>Configure inputs and click predict</div>
-            <div style={{ fontSize: 12 }}>Uses XGBoost trained on 11,000+ F1 laps</div>
+            <div style={{ fontSize: 12 }}>Uses XGBoost trained on {modelInfo?.trainedOnLaps?.toLocaleString() ?? "thousands of"} F1 laps</div>
           </div>
         )}
       </div>
@@ -275,7 +296,7 @@ function LapTimePredictor({ laps, modelInfo }) {
 }
 
 // ─── Strategy Simulator ───────────────────────────────────────────────────────
-function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp }) {
+function StrategySimulator({ allDrivers, driverStatus, laps, selectedYear, selectedGp }) {
   const [driver, setDriver] = useState("");
   const [pitLap, setPitLap] = useState(30);
   const [compound1, setCompound1] = useState("MEDIUM");
@@ -283,9 +304,27 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
 
+  const finishers = React.useMemo(
+    () => allDrivers.filter((d) => !driverStatus[d] || driverStatus[d].finished),
+    [allDrivers, driverStatus],
+  );
+
+  // Keep the selected driver valid for the current race (the dropdown only lists finishers)
   useEffect(() => {
-    if (allDrivers.length && !driver) setDriver(allDrivers[0]);
-  }, [allDrivers, driver]);
+    if (!finishers.includes(driver)) setDriver(finishers[0] ?? "");
+  }, [finishers, driver]);
+
+  // A result belongs to one race; drop it when the race changes
+  useEffect(() => { setResult(null); }, [selectedYear, selectedGp]);
+
+  const totalLaps = React.useMemo(() => {
+    const lapNums = laps.filter((l) => l.Driver === driver).map((l) => l.LapNumber);
+    return lapNums.length ? Math.max(...lapNums) : 78;
+  }, [laps, driver]);
+
+  useEffect(() => {
+    setPitLap((p) => Math.min(Math.max(p, 1), totalLaps - 1));
+  }, [totalLaps]);
 
   async function simulate() {
     if (!driver) return;
@@ -298,23 +337,21 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
         custom_compound_1: compound1,
         custom_compound_2: compound2,
       });
-      const res = await fetch(`${API}/simulate-strategy?${params}`);
-      const data = await res.json();
-      setResult(data);
-      if (data.totalLaps && pitLap > data.totalLaps - 2) {
-        setPitLap(Math.floor(data.totalLaps / 2));
-      }
-    } catch (e) { console.error(e); }
+      const data = await fetchJson(`/simulate-strategy?${params}`);
+      setResult({ ...data, customPitLap: pitLap });
+    } catch (e) {
+      setResult({ error: e.message });
+    }
     setLoading(false);
   }
 
   const SLIDER_STYLE = { width: "100%", accentColor: "#00d2be", cursor: "pointer" };
   const INPUT_LABEL = { color: "#888", fontSize: 11, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8, display: "block" };
 
-  const totalLaps = result?.totalLaps ?? 78;
-  const delta = result?.delta;
-  const fasterByCustom = delta !== null && delta < 0;
-  const deltaAbs = delta !== null ? Math.abs(delta) : null;
+  const delta = result?.delta ?? 0;
+  const fasterByCustom = delta < 0;
+  const deltaAbs = Math.abs(delta);
+  const stopCount = result?.actualPitLaps?.length ?? 0;
 
   const comparisonChartData = React.useMemo(() => {
     if (!result?.actualLaps?.length) return [];
@@ -378,7 +415,7 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
           <span style={INPUT_LABEL}>Driver</span>
           <select value={driver} onChange={(e) => setDriver(e.target.value)}
             style={{ background: "#0f0f0f", border: "1px solid #333", borderRadius: 6, color: "#fff", padding: "8px 12px", fontSize: 13, cursor: "pointer", outline: "none", width: "100%" }}>
-            {allDrivers.filter((d) => !driverStatus[d] || driverStatus[d].finished).map((d) => (
+            {finishers.map((d) => (
               <option key={d} value={d}>{d}</option>
             ))}
           </select>
@@ -408,7 +445,7 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
           <input type="range" min={1} max={totalLaps - 1} value={pitLap}
             onChange={(e) => setPitLap(Number(e.target.value))} style={SLIDER_STYLE} />
         </div>
-        <button onClick={simulate} disabled={loading}
+        <button onClick={simulate} disabled={loading || !driver}
           style={{ padding: "10px 20px", background: loading ? "#333" : "#00d2be", border: "none", borderRadius: 8, color: "#000", fontWeight: 700, fontSize: 13, cursor: loading ? "not-allowed" : "pointer", whiteSpace: "nowrap" }}>
           {loading ? "Running..." : "▶ Simulate"}
         </button>
@@ -449,6 +486,10 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
               <div style={{ color: "#555", fontSize: 11, marginTop: 4 }}>vs actual strategy</div>
             </div>
           </div>
+          <div style={{ color: "#555", fontSize: 12, marginTop: -12, marginBottom: 24 }}>
+            Both totals include {result.pitLossSeconds?.toFixed(1)}s per pit stop (measured from this race's stops) ·
+            actual strategy: {stopCount} stop{stopCount === 1 ? "" : "s"}, custom: 1 stop
+          </div>
           <div style={{ color: "#666", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 }}>Predicted Lap Times — Actual vs Custom</div>
           <ResponsiveContainer width="100%" height={280}>
             <LineChart data={comparisonChartData} margin={{ top: 5, right: 20, bottom: 10, left: 10 }}>
@@ -457,10 +498,10 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
               <YAxis stroke="#555" tick={{ fill: "#555", fontSize: 11 }} domain={["auto", "auto"]} tickFormatter={formatLapTime} />
               <Tooltip content={<CustomTooltip />} />
               <Legend wrapperStyle={{ color: "#888", fontSize: 12, paddingTop: 8 }} />
-              {result.actualPitLap && (
-                <ReferenceLine x={result.actualPitLap} stroke="#555" strokeDasharray="4 4" label={{ value: "Actual pit", fill: "#555", fontSize: 10 }} />
-              )}
-              <ReferenceLine x={pitLap} stroke="#00d2be" strokeDasharray="4 4" label={{ value: "Custom pit", fill: "#00d2be", fontSize: 10 }} />
+              {result.actualPitLaps?.map((lap) => (
+                <ReferenceLine key={lap} x={lap} stroke="#555" strokeDasharray="4 4" label={{ value: "Actual pit", fill: "#555", fontSize: 10 }} />
+              ))}
+              <ReferenceLine x={result.customPitLap} stroke="#00d2be" strokeDasharray="4 4" label={{ value: "Custom pit", fill: "#00d2be", fontSize: 10 }} />
               <Line type="monotone" dataKey="Actual" stroke="#888" dot={false} strokeWidth={1.5} />
               <Line type="monotone" dataKey="Custom" stroke="#00d2be" dot={false} strokeWidth={2} />
             </LineChart>
@@ -481,9 +522,10 @@ function StrategySimulator({ allDrivers, driverStatus, selectedYear, selectedGp 
 // ─── Main App ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [availableRaces, setAvailableRaces] = useState({});
-  const [selectedYear, setSelectedYear] = useState("2022");
-  const [selectedGp, setSelectedGp] = useState("Bahrain Grand Prix");
+  const [selectedYear, setSelectedYear] = useState("");
+  const [selectedGp, setSelectedGp] = useState("");
   const [racesLoading, setRacesLoading] = useState(true);
+  const [racesError, setRacesError] = useState(null);
 
   const [laps, setLaps] = useState([]);
   const [driverStatus, setDriverStatus] = useState({});
@@ -501,93 +543,59 @@ export default function App() {
   const [allDrivers, setAllDrivers] = useState([]);
 
   useEffect(() => {
-    fetch(`${API}/available-races`).then((r) => r.json()).then((data) => {
+    fetchJson("/available-races").then((data) => {
       setAvailableRaces(data);
-      setRacesLoading(false);
-      if (data["2022"]?.includes("Bahrain Grand Prix")) {
-        setSelectedYear("2022"); setSelectedGp("Bahrain Grand Prix");
-      } else {
-        const y = Object.keys(data).sort()[0];
-        if (y) { setSelectedYear(y); setSelectedGp(data[y][0]); }
-      }
-    }).catch(() => setRacesLoading(false));
-    fetch(`${API}/model-info`).then((r) => r.json()).then(setModelInfo).catch(() => { });
+      const firstYear = Object.keys(data).sort()[0];
+      if (firstYear) { setSelectedYear(firstYear); setSelectedGp(data[firstYear][0]); }
+    }).catch((e) => setRacesError(e.message)).finally(() => setRacesLoading(false));
+    fetchJson("/model-info").then(setModelInfo).catch(() => { });
   }, []);
 
-  const fetchRaceData = useCallback(async () => {
+  useEffect(() => {
     if (!selectedYear || !selectedGp) return;
-    setDataLoading(true);
-    setSectionErrors({});
-
-    const params = `year=${selectedYear}&gp=${encodeURIComponent(selectedGp)}`;
-
-    try {
-      // Single request replaces 5 separate calls
-      const res = await fetch(`${API}/race-data?${params}`);
-      const data = await res.json();
-
+    // Puts one race's data on screen; returns which sections came back empty
+    function showRace(data) {
       const errors = {};
+      const raceLaps = Array.isArray(data.laps) ? data.laps : [];
+      setLaps(raceLaps);
+      if (!raceLaps.length) errors.laps = "No lap data available for this race.";
 
-      // Set each section — if data is missing/empty, mark that section as errored
-      if (Array.isArray(data.laps) && data.laps.length > 0) {
-        setLaps(data.laps);
-      } else {
-        setLaps([]);
-        errors.laps = "No lap data available for this race.";
-      }
+      const status = data.driverStatus || {};
+      setDriverStatus(status);
+      setAllDrivers(Object.keys(status).sort());
+      if (!Object.keys(status).length) errors.driverStatus = "Driver status unavailable.";
+      const driversWithLaps = [...new Set(raceLaps.map((l) => l.Driver))];
+      setSelectedDrivers(driversWithLaps.slice(0, 3));
+      setTableDriver(driversWithLaps[0] || null);
 
-      if (data.driverStatus && Object.keys(data.driverStatus).length > 0) {
-        setDriverStatus(data.driverStatus);
-        const drivers = Object.keys(data.driverStatus).sort();
-        setAllDrivers(drivers);
-        const driversWithLaps = [...new Set((data.laps || []).map((d) => d.Driver))];
-        setSelectedDrivers(driversWithLaps.slice(0, 3));
-        setTableDriver(driversWithLaps[0] || null);
-      } else {
-        setDriverStatus({});
-        setAllDrivers([]);
-        errors.driverStatus = "Driver status unavailable.";
-      }
+      const raceStints = Array.isArray(data.stints) ? data.stints : [];
+      setStints(raceStints);
+      if (!raceStints.length) errors.stints = "Tyre stint data unavailable.";
 
-      if (Array.isArray(data.stints) && data.stints.length > 0) {
-        setStints(data.stints);
-      } else {
-        setStints([]);
-        errors.stints = "Tyre stint data unavailable.";
-      }
+      const racePositions = Array.isArray(data.positions) ? data.positions : [];
+      setPositions(racePositions);
+      if (!racePositions.length) errors.positions = "Position data unavailable.";
 
-      if (Array.isArray(data.positions) && data.positions.length > 0) {
-        setPositions(data.positions);
-      } else {
-        setPositions([]);
-        errors.positions = "Position data unavailable.";
-      }
-
-      if (data.overview && data.overview.fastestLap) {
-        setRaceOverview(data.overview);
-      } else {
-        setRaceOverview(null);
-        errors.overview = "Race overview unavailable.";
-      }
-
-      setSectionErrors(errors);
-
-    } catch (err) {
-      // Full failure — mark all sections as errored
-      setSectionErrors({
-        laps: "Failed to load race data. The server may still be warming up — try again in a moment.",
-        driverStatus: "Failed to load.",
-        stints: "Failed to load.",
-        positions: "Failed to load.",
-        overview: "Failed to load.",
-      });
+      setRaceOverview(data.overview?.fastestLap ? data.overview : null);
+      if (!data.overview?.fastestLap) errors.overview = "Race overview unavailable.";
+      return errors;
     }
 
-    setDataLoading(false);
+    // Abort the previous race's request so a slow response can't overwrite the race now selected
+    const controller = new AbortController();
+    setDataLoading(true);
+    setSectionErrors({});
+    const params = `year=${selectedYear}&gp=${encodeURIComponent(selectedGp)}`;
+    fetchJson(`/race-data?${params}`, { signal: controller.signal })
+      .then((data) => setSectionErrors(showRace(data)))
+      .catch((err) => {
+        if (err.name === "AbortError") return;
+        const failed = showRace({}); // clear the previous race so nothing stale stays on screen
+        setSectionErrors(Object.fromEntries(Object.keys(failed).map((k) => [k, `Failed to load race data: ${err.message}`])));
+      })
+      .finally(() => { if (!controller.signal.aborted) setDataLoading(false); });
+    return () => controller.abort();
   }, [selectedYear, selectedGp]);
-
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!racesLoading) fetchRaceData(); }, [selectedYear, selectedGp, racesLoading]);
 
   function toggleDriver(driver) {
     setSelectedDrivers((prev) =>
@@ -638,18 +646,27 @@ export default function App() {
     td: { padding: "9px 14px", borderBottom: "1px solid #1a1a1a", color: "#ccc" },
   };
 
-  if (racesLoading) {
+  if (racesLoading || racesError) {
     return (
       <div style={{ ...styles.app, display: "flex", alignItems: "center", justifyContent: "center" }}>
         <div style={{ textAlign: "center" }}>
           <div style={{ color: "#e10600", fontSize: 32, marginBottom: 12 }}>🏎️</div>
-          <div style={{ color: "#666" }}>Loading race calendar...</div>
+          {racesError ? (
+            <>
+              <div style={{ color: "#ff6666", marginBottom: 6 }}>Couldn't reach the race data server.</div>
+              <div style={{ color: "#666", fontSize: 13 }}>{racesError}</div>
+            </>
+          ) : (
+            <div style={{ color: "#666" }}>Loading race calendar...</div>
+          )}
         </div>
       </div>
     );
   }
 
   const gpList = availableRaces[selectedYear] || [];
+  const gridSize = Math.max(20, allDrivers.length);
+  const positionTicks = [...new Set([1, 5, 10, 15, 20, gridSize])];
 
   return (
     <div style={styles.app}>
@@ -742,7 +759,7 @@ export default function App() {
                 <LineChart data={positionChartData} margin={{ top: 5, right: 20, bottom: 20, left: 10 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#222" />
                   <XAxis dataKey="LapNumber" stroke="#555" tick={{ fill: "#888", fontSize: 12 }} label={{ value: "Lap Number", position: "insideBottom", offset: -10, fill: "#666", fontSize: 12 }} />
-                  <YAxis stroke="#555" tick={{ fill: "#888", fontSize: 12 }} reversed={true} domain={[1, 20]} ticks={[1, 5, 10, 15, 20]} label={{ value: "Position", angle: -90, position: "insideLeft", fill: "#666", fontSize: 12 }} />
+                  <YAxis stroke="#555" tick={{ fill: "#888", fontSize: 12 }} reversed={true} domain={[1, gridSize]} ticks={positionTicks} label={{ value: "Position", angle: -90, position: "insideLeft", fill: "#666", fontSize: 12 }} />
                   <Tooltip content={({ active, payload, label }) => {
                     if (!active || !payload?.length) return null;
                     return (
@@ -777,7 +794,7 @@ export default function App() {
           {/* AI Lap Time Predictor */}
           <div style={styles.sectionTitle}>AI Lap Time Predictor</div>
           <p style={{ color: "#666", fontSize: 13, marginBottom: 20, marginTop: -8 }}>
-            XGBoost model trained on 11,000+ laps — predict lap time for any compound, tyre age, and lap number
+            XGBoost model trained on {modelInfo?.trainedOnLaps?.toLocaleString() ?? "thousands of"} laps — predict lap time for any compound, tyre age, and lap number
           </p>
           <div style={{ marginBottom: 40 }}>
             <LapTimePredictor laps={laps} modelInfo={modelInfo} />
@@ -792,6 +809,7 @@ export default function App() {
             <StrategySimulator
               allDrivers={allDrivers}
               driverStatus={driverStatus}
+              laps={laps}
               selectedYear={selectedYear}
               selectedGp={selectedGp}
             />

@@ -1,167 +1,78 @@
 """
-Train a lap time prediction model using FastF1 data.
+Train the lap-time model from the race snapshot (races/*.json.gz).
 
-Key improvement over v1:
-- Instead of predicting absolute lap times (which vary wildly by track),
-  we predict the DELTA from the race's theoretical fastest lap.
-  This lets the model learn degradation patterns that generalize across tracks.
-  At prediction time we add the current race's baseline back in.
+Lap times vary hugely between tracks, so the model predicts the DELTA from each
+race's baseline (5th-percentile lap) and learns tyre-degradation patterns that
+carry across tracks. At prediction time the current race's baseline is added back.
 
-Run from backend folder:
-    python train_model.py
+    python snapshot.py      # make sure the snapshot is current
+    python train_model.py   # writes lap_time_model.json
 """
-
-import fastf1
-import pandas as pd
 import numpy as np
-from xgboost import XGBRegressor
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import mean_absolute_error
-import pickle
+import xgboost as xgb
 
-fastf1.Cache.enable_cache("../data")
+from main import COMPOUNDS, MIN_RACING_LAP, load_races
 
-TRAINING_RACES = [
-    (2023, "Bahrain"),
-    (2023, "Monaco"),
-    (2023, "Silverstone"),
-    (2023, "Monza"),
-    (2023, "Spa"),
-    (2023, "Suzuka"),
-    (2024, "Bahrain"),
-    (2024, "Monaco"),
-    (2024, "Silverstone"),
-    (2024, "Monza"),
-    (2024, "Suzuka"),
-]
-
-COMPOUND_MAP = {
-    "SOFT": 0,
-    "MEDIUM": 1,
-    "HARD": 2,
-    "INTERMEDIATE": 3,
-    "WET": 4,
-}
+MAX_LAP = 200  # seconds; slower laps are red-flag / suspended laps
+# Only "clean" racing laps teach tyre wear: within 107% of the race baseline drops out-laps
+# (they hold the pit-lane time), most in-laps, safety-car laps and traffic-wrecked laps.
+# Pit-stop time is added separately by the simulator, measured per race.
+CLEAN_LAP_RATIO = 1.07
 
 
-def load_race_laps(year, gp):
-    print(f"Loading {year} {gp}...")
-    try:
-        session = fastf1.get_session(year, gp, "R")
-        session.load(telemetry=False, weather=False, messages=False)
-
-        laps = session.laps[[
-            "Driver", "LapNumber", "LapTime", "Compound", "TyreLife", "Stint"
-        ]].copy()
-
-        laps = laps.dropna(subset=["LapTime", "Compound", "TyreLife"])
-        laps["LapTimeSeconds"] = laps["LapTime"].dt.total_seconds()
-        laps = laps[(laps["LapTimeSeconds"] > 60) & (laps["LapTimeSeconds"] < 200)]
-
-        if len(laps) == 0:
-            return None
-
-        # ── Normalize to race baseline ──────────────────────────────────────
-        # Baseline = 5th percentile lap time (avoids outlier fastest lap)
-        # This represents a "clean air, good conditions" lap
-        baseline = laps["LapTimeSeconds"].quantile(0.05)
-        laps["LapTimeDelta"] = laps["LapTimeSeconds"] - baseline
-        laps["RaceBaseline"] = baseline
-        laps["Year"] = year
-        laps["GrandPrix"] = gp
-
-        print(f"  {len(laps)} laps, baseline: {baseline:.3f}s")
-        return laps
-
-    except Exception as e:
-        print(f"  Failed: {e}")
-        return None
-
-
-def build_features(laps):
-    df = laps.copy()
-    df["CompoundCode"] = df["Compound"].map(COMPOUND_MAP)
-    df = df.dropna(subset=["CompoundCode"])
-    df["CompoundCode"] = df["CompoundCode"].astype(int)
-
-    max_lap_per_race = df.groupby(["Year", "GrandPrix"])["LapNumber"].transform("max")
-    df["LapNumber_normalized"] = df["LapNumber"] / max_lap_per_race
-    df["TyreLife_squared"] = df["TyreLife"] ** 2
-    df["TyreLife_x_compound"] = df["TyreLife"] * df["CompoundCode"]
-
-    feature_cols = [
-        "TyreLife",
-        "TyreLife_squared",
-        "TyreLife_x_compound",
-        "CompoundCode",
-        "LapNumber_normalized",
-    ]
-
-    X = df[feature_cols]
-    y = df["LapTimeDelta"]  # predicting delta, not absolute time
-
-    return X, y, feature_cols
+def build_dataset():
+    X, y = [], []
+    for races in load_races().values():
+        for race in races.values():
+            laps = [
+                lap for lap in race["laps"]
+                if lap["Compound"] in COMPOUNDS and lap["TyreLife"]
+                and MIN_RACING_LAP < lap["LapTimeSeconds"] < MAX_LAP
+            ]
+            if not laps:
+                continue
+            # baseline is computed exactly as main.simulate_strategy and the frontend do
+            baseline = np.quantile([lap["LapTimeSeconds"] for lap in laps], 0.05)
+            race_laps = max(lap["LapNumber"] for lap in laps)
+            laps = [
+                lap for lap in laps
+                if lap["LapNumber"] > 1 and lap["LapTimeSeconds"] <= baseline * CLEAN_LAP_RATIO
+            ]  # lap 1 is a standing start
+            for lap in laps:
+                t, c = lap["TyreLife"], COMPOUNDS[lap["Compound"]]
+                X.append([t, t * t, t * c, c, lap["LapNumber"] / race_laps])  # same order as main.predict_deltas
+                y.append(lap["LapTimeSeconds"] - baseline)
+    return np.array(X, dtype=float), np.array(y)
 
 
 def train():
-    all_laps = []
-    for year, gp in TRAINING_RACES:
-        laps = load_race_laps(year, gp)
-        if laps is not None:
-            all_laps.append(laps)
+    X, y = build_dataset()
+    print(f"{len(y)} laps")
+    order = np.random.default_rng(42).permutation(len(y))
+    split = int(len(y) * 0.8)
+    train_idx, test_idx = order[:split], order[split:]
 
-    if not all_laps:
-        print("No data loaded.")
-        return
-
-    combined = pd.concat(all_laps, ignore_index=True)
-    print(f"\nTotal laps: {len(combined)}")
-
-    X, y, feature_cols = build_features(combined)
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42
-    )
-
-    print("Training XGBoost model...")
-    model = XGBRegressor(
-        n_estimators=300,
-        learning_rate=0.04,
-        max_depth=5,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        min_child_weight=3,
-        random_state=42,
-        verbosity=0,
-    )
-    model.fit(X_train, y_train)
-
-    y_pred = model.predict(X_test)
-    mae = mean_absolute_error(y_test, y_pred)
-
-    print(f"\nModel Performance:")
-    print(f"  MAE on delta: {mae:.3f}s ({mae*1000:.0f}ms)")
-    print(f"  This means predicted lap time is within ~{mae:.2f}s of actual")
-
-    importance = dict(zip(feature_cols, model.feature_importances_))
-    print(f"\nFeature importances:")
-    for feat, imp in sorted(importance.items(), key=lambda x: -x[1]):
-        print(f"  {feat}: {imp:.3f}")
-
-    model_data = {
-        "model": model,
-        "feature_cols": feature_cols,
-        "compound_map": COMPOUND_MAP,
-        "mae_seconds": mae,
-        "trained_on": len(combined),
-        "predicts_delta": True,
+    params = {
+        "objective": "reg:squarederror",
+        "eta": 0.04,
+        "max_depth": 5,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 3,
+        "seed": 42,
+        # Physics the data alone gets wrong (selection effects, e.g. who stays out on old tyres):
+        # older tyres are never faster (+1 on all three tyre-age features) and a lighter car late
+        # in the race is never slower (-1 on race progress). Costs ~0.02s of MAE.
+        "monotone_constraints": "(1,1,1,0,-1)",
     }
+    model = xgb.train(params, xgb.DMatrix(X[train_idx], y[train_idx]), num_boost_round=300)
 
-    with open("lap_time_model.pkl", "wb") as f:
-        pickle.dump(model_data, f)
+    mae = float(np.mean(np.abs(model.inplace_predict(X[test_idx]) - y[test_idx])))
+    print(f"MAE on held-out laps: {mae:.3f}s")
 
-    print(f"\nSaved to lap_time_model.pkl")
-    print("Done!")
+    model.set_attr(mae_seconds=repr(mae), trained_on=str(len(y)))
+    model.save_model("lap_time_model.json")
+    print("Saved lap_time_model.json")
 
 
 if __name__ == "__main__":

@@ -1,155 +1,130 @@
 # F1 AI Analytics Platform 🏎️
 
-A full-stack Formula 1 race analytics dashboard with an XGBoost-powered lap time prediction model and pit stop strategy simulator. Built with React, FastAPI, and FastF1.
+A Formula 1 race analytics dashboard with an XGBoost lap-time model and a pit-stop strategy simulator. React frontend, FastAPI backend, both on Vercel.
 
-**Live Demo:** [f1-ai-platform-7hli.vercel.app](https://f1-ai-platform-7hli.vercel.app)
+**Live:** [f1-analytics-theta.vercel.app](https://f1-analytics-theta.vercel.app) · **API:** [f1-analytics-api.vercel.app](https://f1-analytics-api.vercel.app)
 
 ---
 
 ## Features
 
-### Race Analytics
-- **Race Overview** — podium display and fastest lap of the race
-- **Lap Time Comparison** — multi-driver lap time chart across the full race distance
-- **Race Position Chart** — position-by-lap visualization showing overtakes and pit stop drops
-- **Tire Strategy** — horizontal stint chart for all 20 drivers, colored by compound (Soft / Medium / Hard)
-- **Driver Lap Detail** — full per-lap breakdown with compound, tyre life, and delta from fastest lap
-- **DNF Detection** — drivers who did not finish are flagged across all views
+### Race analytics
+- **Race overview**: podium and fastest lap of the race
+- **Lap time comparison**: multi-driver lap-time chart over the full race
+- **Race position**: position on every lap, showing overtakes and pit-stop drops
+- **Tyre strategy**: stint bars for every driver, coloured by compound
+- **Driver lap detail**: every lap with compound, tyre age and gap to the driver's fastest lap
+- **DNF detection**: retirements, DNS and disqualifications flagged everywhere
 
-### AI / ML Features
-- **Lap Time Predictor** — XGBoost regression model that predicts lap time for any compound, tyre age, and lap number
-- **Pit Stop Strategy Simulator** — compare a driver's actual strategy against a custom one using ML-predicted lap times, with a race time delta and lap-by-lap chart
+### AI / ML
+- **Lap time predictor**: XGBoost model that predicts a clean racing lap for any compound, tyre age and race lap
+- **Pit-stop strategy simulator**: compares a driver's real strategy with a custom one-stop. Both are predicted over the same laps, and each pit stop costs the time stops actually cost in that race.
 
-### Data Coverage
-- Races from **2022 to 2026** via the FastF1 API
-- All sessions load from an in-memory cache — first load per race triggers a background download, subsequent loads are instant
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Frontend | React, Recharts, deployed on Vercel |
-| Backend | FastAPI (Python), deployed on Railway |
-| Data | FastF1, pandas |
-| ML Model | XGBoost, scikit-learn, NumPy |
-| Cache | In-memory Python dicts with background prewarm thread |
+### Data coverage
+Every Grand Prix from **2023 onwards**, from [OpenF1](https://openf1.org) (free, no login). 2022 isn't included: OpenF1 starts in 2023, and F1's own live-timing feed (which FastF1 uses) now needs a paid F1 TV subscription.
 
 ---
 
-## ML Model
-
-The lap time prediction model is an XGBoost regressor trained on real F1 telemetry data.
-
-- **Training data:** 11,793 laps across 11 races (2023–2024 seasons)
-- **Target:** Lap time delta from race baseline (5th percentile lap time)
-- **Features:** Tyre life, tyre life², tyre life × compound code, compound code, normalized lap number
-- **Accuracy:** ±1.94s MAE
-
-The model is serialized to `lap_time_model.pkl` and loaded at server startup.
-
----
-
-## Project Structure
+## How it works
 
 ```
-f1-ai-platform/
-├── backend/
-│   ├── main.py              # FastAPI app with all endpoints + prewarm logic
-│   ├── train_model.py       # XGBoost training script
-│   ├── lap_time_model.pkl   # Trained model (committed to repo)
-│   ├── requirements.txt
-│   ├── Procfile
-│   └── nixpacks.toml
-├── frontend/
-│   └── src/
-│       └── App.js           # Full React app (single file)
-└── data/                    # Local FastF1 cache (gitignored)
+OpenF1 ──snapshot.py──▶ backend/races/<year>.json.gz ──┐   (committed; past races never change)
+                                                       ├──▶ backend/main.py (FastAPI) ──▶ frontend (React)
+          train_model.py ──▶ backend/lap_time_model.json ┘   (committed)
+```
+
+The API reads the race files and the model once at startup and serves everything from memory. It has no database and never calls an outside API, so the only things to keep running are the two Vercel projects.
+
+---
+
+## Project structure
+
+```
+backend/
+  main.py               FastAPI app (all endpoints)
+  snapshot.py           downloads finished races from OpenF1 into races/ (standard library only)
+  train_model.py        trains lap_time_model.json from races/
+  test_main.py          self-check: python test_main.py
+  races/<year>.json.gz  race data the API serves
+  lap_time_model.json   XGBoost model (native format)
+  requirements.txt
+  vercel.json           tells Vercel this is a FastAPI app
+frontend/
+  src/App.js            the whole React app
+  .env.development      API URL for npm start (local backend)
+  .env.production       API URL for builds (deployed backend)
+  vercel.json           tells Vercel this is a Create React App build
 ```
 
 ---
 
-## API Endpoints
+## API
 
 | Endpoint | Description |
 |---|---|
-| `GET /available-races` | Returns all past races 2022–2026 |
-| `GET /race-laps` | Lap times, compound, tyre life per driver |
-| `GET /driver-status` | DNF detection via classified position |
-| `GET /stint-data` | Tyre stint groupby per driver |
-| `GET /position-data` | Race position per lap |
-| `GET /race-overview` | Fastest lap + podium |
-| `GET /predict-laptime` | XGBoost lap time prediction |
-| `GET /simulate-strategy` | Pit stop strategy comparison |
-| `GET /model-info` | Model metadata |
-| `GET /prewarm-status` | Shows how many races are currently cached |
-
-All endpoints accept `?year=YYYY&gp=Grand Prix Name` query params.
+| `GET /available-races` | `{year: [Grand Prix names]}` |
+| `GET /race-data?year=&gp=` | laps, driver status, stints, positions and overview for one race |
+| `GET /predict-laptime?compound=&tyre_life=&lap_number=&total_laps=&baseline_seconds=` | lap-time prediction |
+| `GET /simulate-strategy?year=&gp=&driver=&custom_pit_lap=&custom_compound_1=&custom_compound_2=` | actual vs custom strategy |
+| `GET /model-info` | laps the model was trained on and its error |
+| `GET /` | health check and race count |
 
 ---
 
-## Running Locally
-
-### Backend
+## Running locally
 
 ```bash
+# backend
 cd backend
-python -m venv venv
-source venv/bin/activate
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-python -m uvicorn main:app --host 0.0.0.0 --port 8001
-```
+python test_main.py                 # self-check
+uvicorn main:app --port 8001
 
-Set the FastF1 cache directory (optional):
-```bash
-export FASTF1_CACHE=../data
-```
-
-### Frontend
-
-```bash
+# frontend (second terminal)
 cd frontend
 npm install
-npm start
+npm start                           # uses http://127.0.0.1:8001 from .env.development
 ```
 
-Make sure `App.js` has the API pointing to localhost:
-```javascript
-const API = "http://127.0.0.1:8001";
-```
+---
 
-### Training the Model
+## After a race weekend: add the new race
 
 ```bash
 cd backend
-python train_model.py
+python snapshot.py          # downloads any finished race that's missing (wait ~4h after the flag)
+python train_model.py       # optional: retrain the model with the new laps
+python test_main.py
+vercel deploy --prod        # or push, if the Vercel project is connected to GitHub
 ```
 
-This downloads ~11,000 laps of F1 data, trains the XGBoost model, and saves `lap_time_model.pkl`.
+`snapshot.py` needs no installs. On python.org's macOS Python, run `Install Certificates.command` once, or HTTPS requests will fail.
+
+---
+
+## ML model
+
+- **Target:** lap time minus the race's baseline (its 5th-percentile lap), so tyre wear patterns carry across tracks
+- **Features:** tyre age, tyre age², tyre age × compound, compound, race progress (lap / race length)
+- **Training data:** clean racing laps only (within 107% of the baseline, lap 1 excluded). Out-laps, in-laps and safety-car laps would otherwise teach the model that fresh tyres are 20 s slower.
+- **Pit stops:** not part of the model. The simulator measures each race's pit-stop loss (in-lap + out-lap minus two typical laps, median over the race) and adds it once per stop.
+- Current training size and error: `GET /model-info`
 
 ---
 
 ## Deployment
 
-- **Frontend** → [Vercel](https://vercel.com) — root directory: `frontend`, build: `npm run build`
-- **Backend** → [Railway](https://railway.app) — root directory: `backend`, start command: `python -m uvicorn main:app --host 0.0.0.0 --port 8001`
+Two Vercel projects in the same account, each deployed from its folder (`vercel deploy --prod` inside it):
 
-On server startup, a background thread preloads all available races into memory so that all subsequent requests return instantly.
+| Project | Folder | Preset (from `vercel.json`) |
+|---|---|---|
+| `f1-analytics` | `frontend/` | Create React App |
+| `f1-analytics-api` | `backend/` | FastAPI |
 
----
-
-## Screenshots
-
-| Race Overview | Lap Time Comparison |
-|---|---|
-| Podium + fastest lap card | Multi-driver chart with pit stop spikes |
-
-| Tire Strategy | Strategy Simulator |
-|---|---|
-| Horizontal stint bars for all 20 drivers | Custom vs actual strategy with delta |
+If the API moves, update `frontend/.env.production` and redeploy the frontend.
 
 ---
 
-## Built By
+## Built by
 [Daksh](https://github.com/dakee16)
